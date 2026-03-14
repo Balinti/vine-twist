@@ -1,0 +1,1102 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Vine Twist - Free HTML5 Game</title>
+  <meta name="description" content="Play Vine Twist - Tap to stretch your snake along jungle vines while its length rhythmically expands and contracts.">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+  <link rel="canonical" href="https://balinti.github.io/vine-twist/">
+  <meta name="theme-color" content="#1a2e1a">
+
+  <!-- Open Graph -->
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Vine Twist - Free HTML5 Game">
+  <meta property="og:description" content="Play Vine Twist - Tap to stretch your snake along jungle vines while its length rhythmically expands and contracts.">
+  <meta property="og:url" content="https://balinti.github.io/vine-twist/">
+  <meta property="og:image" content="https://balinti.github.io/vine-twist/og.png">
+
+  <!-- Twitter Card -->
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Vine Twist - Free HTML5 Game">
+  <meta name="twitter:description" content="Play Vine Twist - Tap to stretch your snake along jungle vines while its length rhythmically expands and contracts.">
+  <meta name="twitter:image" content="https://balinti.github.io/vine-twist/og.png">
+
+  <!-- AdSense -->
+  <script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-4099346100621490" crossorigin="anonymous"></script>
+
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      background: #0d1a0d;
+      color: #c8f0c8;
+      font-family: 'Segoe UI', system-ui, sans-serif;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      min-height: 100vh;
+    }
+
+    #game-wrap {
+      width: 100%;
+      max-width: 420px;
+      position: relative;
+      display: flex;
+      justify-content: center;
+    }
+
+    canvas {
+      display: block;
+      width: 100%;
+      max-width: 420px;
+      max-height: 750px;
+      touch-action: none;
+      cursor: pointer;
+    }
+
+    #below-canvas {
+      width: 100%;
+      max-width: 420px;
+      padding: 16px 16px 32px;
+      color: #a0c8a0;
+    }
+
+    #below-canvas h1 {
+      font-size: 1.5rem;
+      color: #5eff8a;
+      margin-bottom: 10px;
+      text-align: center;
+    }
+
+    #below-canvas p {
+      font-size: 0.9rem;
+      line-height: 1.6;
+      margin-bottom: 10px;
+      color: #88b888;
+    }
+
+    #below-canvas .tip {
+      background: rgba(94,255,138,0.07);
+      border-left: 3px solid #5eff8a;
+      padding: 8px 12px;
+      border-radius: 4px;
+      margin-top: 8px;
+    }
+  </style>
+</head>
+<body>
+<div id="game-wrap">
+  <canvas id="gc"></canvas>
+</div>
+
+<div id="below-canvas">
+  <h1>Vine Twist</h1>
+  <p>Swing your snake along three jungle vine lanes — left, middle, and right. Tap or press Space to shift lanes, collect glowing fruit to build your combo, and dodge thorns and predators lurking in your path.</p>
+  <p class="tip"><strong>Pro Tips:</strong> Swap lanes on the snake's pulse peak for a <em>Perfect!</em> bonus that boosts your multiplier. Watch for double-thorn patterns — one lane is always safe. Gate sections cycle the safe lane every second — keep moving!</p>
+  <p>Best score is saved locally. Challenge a friend by sharing your score URL after each run!</p>
+</div>
+
+<script>
+(function(){
+'use strict';
+
+// ── Canvas setup ─────────────────────────────────────────────────────────────
+const canvas = document.getElementById('gc');
+const ctx    = canvas.getContext('2d');
+const VW = 420, VH = 750;
+const DPR = Math.min(window.devicePixelRatio || 1, 3);
+
+function resize() {
+  const wrap  = canvas.parentElement;
+  const ww    = Math.min(wrap.clientWidth, 420);
+  const wh    = Math.min(window.innerHeight, 750);
+  const scale = Math.min(ww / VW, wh / VH);
+  const cw    = Math.round(VW * scale);
+  const ch    = Math.round(VH * scale);
+  canvas.style.width  = cw + 'px';
+  canvas.style.height = ch + 'px';
+  canvas.width        = cw * DPR;
+  canvas.height       = ch * DPR;
+  ctx.setTransform(scale * DPR, 0, 0, scale * DPR, 0, 0);
+}
+resize();
+window.addEventListener('resize', resize);
+
+// ── Constants ────────────────────────────────────────────────────────────────
+const LANE_X    = [105, 210, 315];
+const LANE_W    = 70;
+const HEAD_R    = 18;
+const FRUIT_R   = 14;
+const THORN_R   = 16;
+const PRED_R    = 20;
+const TRAIL_LEN = 16;
+
+// ── State ────────────────────────────────────────────────────────────────────
+let state = 'start';
+let score, best, combo, multiplier, multTimer, elapsed, speed;
+let lane, trail, particles;
+let obstacles, fruits;
+let shakeAmt, shakeTimer;
+let hitStop, hitStopTimer;
+let pulsePhase; // snake visual pulse (0..2π)
+let hue;
+let spawnAcc;
+let lastGateTime, inGate, gateSafeLane, gateTimer, gateCount;
+let challengeScore = 0;
+
+// parse challenge param
+const urlParams = new URLSearchParams(window.location.search);
+if (urlParams.has('challenge')) {
+  challengeScore = parseInt(urlParams.get('challenge')) || 0;
+}
+
+function loadBest() {
+  return parseInt(localStorage.getItem('vinetwist_highscore') || '0');
+}
+function saveBest(v) {
+  localStorage.setItem('vinetwist_highscore', String(v));
+}
+
+function initGame() {
+  best         = loadBest();
+  score        = 0;
+  combo        = 0;
+  multiplier   = 1;
+  multTimer    = 0;
+  elapsed      = 0;
+  speed        = 200;   // px/s in virtual coords
+  lane         = 1;     // 0=L,1=M,2=R
+  trail        = [];
+  particles    = [];
+  obstacles    = [];
+  fruits       = [];
+  shakeAmt     = 0;
+  shakeTimer   = 0;
+  hitStop      = false;
+  hitStopTimer = 0;
+  pulsePhase   = 0;
+  hue          = 120;
+  spawnAcc     = 0;
+  lastGateTime = 25;
+  inGate       = false;
+  gateSafeLane = 0;
+  gateTimer    = 0;
+  gateCount    = 0;
+
+  // Pre-seed a few fruits near top
+  for (let i = 0; i < 3; i++) {
+    fruits.push({ x: LANE_X[i], y: 80 + i * 60, lane: i, age: 0 });
+  }
+}
+
+// ── Particle system ──────────────────────────────────────────────────────────
+function spawnParticles(x, y, type) {
+  if (type === 'fruit') {
+    for (let i = 0; i < 16; i++) {
+      const a = (Math.PI * 2 / 16) * i + Math.random() * 0.4;
+      const spd = 60 + Math.random() * 120;
+      const leaf = Math.random() < 0.25;
+      particles.push({
+        x, y,
+        vx: Math.cos(a) * spd,
+        vy: Math.sin(a) * spd,
+        r: leaf ? 7 : 4 + Math.random() * 5,
+        life: 0.5 + Math.random() * 0.3,
+        maxLife: 0.5 + Math.random() * 0.3,
+        hue: hue + Math.random() * 40 - 20,
+        leaf,
+        rot: Math.random() * Math.PI * 2,
+        rotSpd: (Math.random() - 0.5) * 6,
+        type: 'fruit'
+      });
+    }
+  } else if (type === 'perfect') {
+    // starburst
+    for (let i = 0; i < 20; i++) {
+      const a = (Math.PI * 2 / 20) * i;
+      const spd = 80 + Math.random() * 100;
+      particles.push({
+        x, y,
+        vx: Math.cos(a) * spd,
+        vy: Math.sin(a) * spd,
+        r: 5,
+        life: 0.6,
+        maxLife: 0.6,
+        hue: 55 + Math.random() * 30,
+        leaf: false,
+        rot: 0, rotSpd: 0,
+        type: 'perfect'
+      });
+    }
+    // expanding ring
+    particles.push({
+      x, y, ring: true,
+      r: 10, maxR: 80,
+      life: 0.5, maxLife: 0.5,
+      hue: 55,
+      type: 'ring'
+    });
+  } else if (type === 'death') {
+    for (let i = 0; i < 28; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const spd = 80 + Math.random() * 200;
+      particles.push({
+        x, y,
+        vx: Math.cos(a) * spd,
+        vy: Math.sin(a) * spd,
+        r: 5 + Math.random() * 10,
+        life: 0.7 + Math.random() * 0.5,
+        maxLife: 0.7 + Math.random() * 0.5,
+        hue: 0 + Math.random() * 30,
+        leaf: false,
+        rot: 0, rotSpd: 0,
+        type: 'death'
+      });
+    }
+  }
+}
+
+// ── Spawning ─────────────────────────────────────────────────────────────────
+function spawnPattern() {
+  const t = elapsed;
+  const blocked = [];
+  const safeLaneForced = inGate ? gateSafeLane : -1;
+
+  if (safeLaneForced >= 0) {
+    // gate: block all except safe lane
+    for (let i = 0; i < 3; i++) {
+      if (i !== safeLaneForced) blocked.push(i);
+    }
+    spawnRowObstacles(blocked);
+    return;
+  }
+
+  // always safe = at least 1 free lane
+  if (t < 10) {
+    // single thorn on random lane
+    const l = Math.floor(Math.random() * 3);
+    spawnRowObstacles([l]);
+  } else if (t < 25) {
+    // occasionally double thorn
+    if (Math.random() < 0.35) {
+      const safe = Math.floor(Math.random() * 3);
+      const bl = [0, 1, 2].filter(i => i !== safe);
+      spawnRowObstacles(bl);
+    } else {
+      const l = Math.floor(Math.random() * 3);
+      spawnRowObstacles([l]);
+    }
+  } else {
+    // double thorn more common + predators
+    if (Math.random() < 0.5) {
+      const safe = Math.floor(Math.random() * 3);
+      const bl = [0, 1, 2].filter(i => i !== safe);
+      spawnRowObstacles(bl);
+    } else {
+      const l = Math.floor(Math.random() * 3);
+      spawnRowObstacles([l]);
+    }
+    // predator
+    if (t > 35 && Math.random() < 0.3) {
+      const l = Math.floor(Math.random() * 3);
+      obstacles.push({
+        x: LANE_X[l], y: -PRED_R,
+        lane: l,
+        type: 'predator',
+        telegraph: 0.4,
+        telegraphTimer: 0.4,
+        lethal: false,
+        age: 0
+      });
+    }
+  }
+
+  // spawn fruit: in at least one free lane
+  const freeForFruit = [0, 1, 2].filter(i => !blocked.includes(i));
+  if (freeForFruit.length > 0) {
+    const fl = freeForFruit[Math.floor(Math.random() * freeForFruit.length)];
+    fruits.push({ x: LANE_X[fl], y: -FRUIT_R, lane: fl, age: 0 });
+  }
+}
+
+function spawnRowObstacles(lanes) {
+  for (const l of lanes) {
+    obstacles.push({
+      x: LANE_X[l], y: -THORN_R,
+      lane: l,
+      type: 'thorn',
+      age: 0
+    });
+  }
+}
+
+// ── Input ────────────────────────────────────────────────────────────────────
+let inputFired = false;
+
+function handleInput() {
+  if (state === 'start') {
+    state = 'playing';
+    initGame();
+    return;
+  }
+  if (state === 'gameover') {
+    state = 'playing';
+    initGame();
+    return;
+  }
+  if (state === 'playing' && !hitStop) {
+    doSwap();
+  }
+}
+
+canvas.addEventListener('pointerdown', e => {
+  e.preventDefault();
+  handleInput();
+}, { passive: false });
+
+document.addEventListener('keydown', e => {
+  if (e.code === 'Space' || e.code === 'Enter') {
+    e.preventDefault();
+    handleInput();
+  }
+});
+
+// ── Lane swap + perfect detection ────────────────────────────────────────────
+function doSwap() {
+  lane = (lane + 1) % 3;
+
+  // Perfect: near pulse peak (sin(pulsePhase) > 0.75)
+  const pv = Math.sin(pulsePhase);
+  if (pv > 0.75) {
+    multiplier = Math.min(multiplier + 0.5, 4);
+    multTimer  = 3;
+    spawnParticles(LANE_X[lane], VH * 0.45, 'perfect');
+    shakeAmt   = 3;
+    shakeTimer = 0.15;
+    showFlyText('PERFECT! ×' + multiplier.toFixed(1), LANE_X[lane], VH * 0.42, '#ffe84d');
+  }
+}
+
+// ── Fly text ──────────────────────────────────────────────────────────────────
+let flyTexts = [];
+function showFlyText(txt, x, y, color) {
+  flyTexts.push({ txt, x, y, color, life: 0.9, maxLife: 0.9, vy: -60 });
+}
+
+// ── Game update ───────────────────────────────────────────────────────────────
+let lastTime = 0;
+
+function update(ts) {
+  const dtRaw = Math.min((ts - lastTime) / 1000, 0.05);
+  lastTime = ts;
+
+  if (state !== 'playing') return;
+
+  // hit stop
+  if (hitStop) {
+    hitStopTimer -= dtRaw;
+    if (hitStopTimer <= 0) hitStop = false;
+    return;
+  }
+
+  const dt = dtRaw;
+  elapsed += dt;
+
+  // speed ramp
+  if (elapsed < 10)      speed = 200;
+  else if (elapsed < 25) speed = 200 + (elapsed - 10) * 10;
+  else if (elapsed < 45) speed = 350 + (elapsed - 25) * 5;
+  else                   speed = Math.min(450 + (elapsed - 45) * 3, 600);
+
+  // multiplier timer
+  if (multTimer > 0) {
+    multTimer -= dt;
+    if (multTimer <= 0) { multiplier = Math.max(multiplier - 0.5, 1); multTimer = 0; }
+  }
+
+  // pulse
+  pulsePhase += dt * 3.5;
+
+  // HSL shift
+  hue = 120 + Math.sin(elapsed * 0.15) * 30 + (combo > 5 ? 20 : 0);
+
+  // shake
+  if (shakeTimer > 0) { shakeTimer -= dt; if (shakeTimer <= 0) shakeAmt = 0; }
+
+  // trail
+  const hx = LANE_X[lane];
+  const hy = VH * 0.45;
+  trail.unshift({ x: hx, y: hy });
+  if (trail.length > TRAIL_LEN) trail.pop();
+
+  // gate section management
+  if (!inGate && elapsed >= lastGateTime && elapsed < lastGateTime + 3) {
+    inGate      = true;
+    gateSafeLane = Math.floor(Math.random() * 3);
+    gateTimer   = 0;
+    gateCount   = 0;
+  }
+  if (inGate) {
+    gateTimer += dt;
+    if (gateTimer >= 1.0) {
+      gateTimer = 0;
+      gateSafeLane = (gateSafeLane + 1) % 3;
+      gateCount++;
+      if (gateCount >= 3) {
+        inGate = false;
+        lastGateTime = elapsed + 15 + Math.random() * 10;
+      }
+    }
+  }
+
+  // spawn
+  const spawnInterval = Math.max(0.55 - elapsed * 0.004, 0.28);
+  spawnAcc += dt;
+  if (spawnAcc >= spawnInterval) {
+    spawnAcc -= spawnInterval;
+    spawnPattern();
+  }
+
+  // move obstacles
+  for (const o of obstacles) {
+    o.y   += speed * dt;
+    o.age += dt;
+    if (o.type === 'predator') {
+      o.telegraphTimer -= dt;
+      if (o.telegraphTimer <= 0) o.lethal = true;
+    }
+  }
+
+  // move fruits
+  for (const f of fruits) {
+    f.y   += speed * dt;
+    f.age += dt;
+  }
+
+  // collision: head circle vs obstacles
+  const headX = LANE_X[lane];
+  const headY = VH * 0.45;
+  for (let i = obstacles.length - 1; i >= 0; i--) {
+    const o = obstacles[i];
+    if (!o.lethal && o.type === 'predator') continue;
+    const dx = headX - o.x;
+    const dy = headY - o.y;
+    const col = (o.type === 'thorn') ? HEAD_R + THORN_R - 6 : HEAD_R + PRED_R - 6;
+    if (dx * dx + dy * dy < col * col) {
+      triggerDeath();
+      return;
+    }
+  }
+
+  // collect fruits
+  for (let i = fruits.length - 1; i >= 0; i--) {
+    const f = fruits[i];
+    if (f.lane !== lane) continue;
+    const dx = headX - f.x;
+    const dy = headY - f.y;
+    if (dx * dx + dy * dy < (HEAD_R + FRUIT_R - 4) * (HEAD_R + FRUIT_R - 4)) {
+      score += Math.floor(10 * multiplier);
+      combo++;
+      if (combo % 5 === 0) {
+        multiplier = Math.min(multiplier + 0.25, 4);
+        multTimer  = 3;
+      }
+      spawnParticles(f.x, f.y, 'fruit');
+      showFlyText('+' + Math.floor(10 * multiplier), f.x, f.y - 20, '#5eff8a');
+      fruits.splice(i, 1);
+    }
+  }
+
+  // missed fruits → reset combo
+  for (let i = fruits.length - 1; i >= 0; i--) {
+    if (fruits[i].y > VH + FRUIT_R) {
+      combo = 0;
+      multiplier = Math.max(multiplier - 0.5, 1);
+      fruits.splice(i, 1);
+    }
+  }
+
+  // clean obstacles off screen
+  for (let i = obstacles.length - 1; i >= 0; i--) {
+    if (obstacles[i].y > VH + 40) obstacles.splice(i, 1);
+  }
+
+  // update particles
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const p = particles[i];
+    p.life -= dt;
+    if (p.life <= 0) { particles.splice(i, 1); continue; }
+    if (p.type === 'ring') {
+      p.r = p.maxR * (1 - p.life / p.maxLife);
+    } else {
+      p.x  += p.vx * dt;
+      p.y  += p.vy * dt;
+      p.vy += 200 * dt; // gravity
+      if (p.rot !== undefined) p.rot += p.rotSpd * dt;
+    }
+  }
+
+  // fly texts
+  for (let i = flyTexts.length - 1; i >= 0; i--) {
+    const ft = flyTexts[i];
+    ft.life -= dt;
+    ft.y    += ft.vy * dt;
+    if (ft.life <= 0) flyTexts.splice(i, 1);
+  }
+
+  // update best
+  if (score > best) { best = score; saveBest(best); }
+}
+
+function triggerDeath() {
+  spawnParticles(LANE_X[lane], VH * 0.45, 'death');
+  shakeAmt   = 12;
+  shakeTimer = 0.5;
+  hitStop    = true;
+  hitStopTimer = 0.08;
+  // schedule state change after hit stop
+  setTimeout(() => {
+    state = 'gameover';
+    if (score > best) { best = score; saveBest(best); }
+  }, 100);
+}
+
+// ── Drawing ───────────────────────────────────────────────────────────────────
+function draw(ts) {
+  ctx.save();
+
+  // screen shake
+  if (shakeAmt > 0) {
+    const sx = (Math.random() - 0.5) * shakeAmt * 2;
+    const sy = (Math.random() - 0.5) * shakeAmt * 2;
+    ctx.translate(sx, sy);
+  }
+
+  // background gradient
+  const bgH1 = (hue - 30 + 360) % 360;
+  const bgH2 = (hue + 40) % 360;
+  const grad = ctx.createLinearGradient(0, 0, 0, VH);
+  grad.addColorStop(0, `hsl(${bgH1},40%,8%)`);
+  grad.addColorStop(1, `hsl(${bgH2},35%,12%)`);
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, VW, VH);
+
+  if (state === 'start')    { drawStart();    }
+  else if (state === 'playing') { drawGame(ts); }
+  else if (state === 'gameover') { drawGameOver(); }
+
+  ctx.restore();
+}
+
+function drawVineLanes(scrollY) {
+  for (let i = 0; i < 3; i++) {
+    const lx = LANE_X[i];
+    const isActive = (i === lane) && state === 'playing';
+
+    // Lane bg
+    ctx.save();
+    const laneGrad = ctx.createLinearGradient(lx - LANE_W/2, 0, lx + LANE_W/2, 0);
+    laneGrad.addColorStop(0, `hsla(${hue},30%,15%,0.5)`);
+    laneGrad.addColorStop(0.5, `hsla(${hue},50%,22%,0.7)`);
+    laneGrad.addColorStop(1, `hsla(${hue},30%,15%,0.5)`);
+    ctx.fillStyle = laneGrad;
+    roundRect(ctx, lx - LANE_W/2, 0, LANE_W, VH, 18);
+    ctx.fill();
+
+    // sheen animation (scrolling highlight)
+    const sheenY = ((scrollY * 0.5) % 120) - 60;
+    const sheenGrad = ctx.createLinearGradient(lx - LANE_W/2, 0, lx + LANE_W/2, 0);
+    sheenGrad.addColorStop(0, 'transparent');
+    sheenGrad.addColorStop(0.5, `hsla(${hue},80%,80%,0.06)`);
+    sheenGrad.addColorStop(1, 'transparent');
+    ctx.fillStyle = sheenGrad;
+    for (let sy = sheenY - 120; sy < VH; sy += 120) {
+      ctx.fillRect(lx - LANE_W/2, sy, LANE_W, 40);
+    }
+
+    // Active lane highlight
+    if (isActive) {
+      ctx.strokeStyle = `hsla(${hue},90%,60%,0.6)`;
+      ctx.lineWidth   = 3;
+      roundRect(ctx, lx - LANE_W/2, 0, LANE_W, VH, 18);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    // Vine knot dots
+    ctx.fillStyle = `hsla(${hue},40%,40%,0.5)`;
+    for (let ky = (scrollY * 0.3) % 60; ky < VH; ky += 60) {
+      ctx.beginPath();
+      ctx.arc(lx, ky, 4, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+}
+
+function drawGame(ts) {
+  const scrollY = elapsed * speed;
+  drawVineLanes(scrollY);
+
+  // Gate visual: safe lane indicator
+  if (inGate) {
+    ctx.save();
+    ctx.fillStyle = `hsla(60,100%,70%,0.12)`;
+    roundRect(ctx, LANE_X[gateSafeLane] - LANE_W/2, 0, LANE_W, VH, 18);
+    ctx.fill();
+
+    ctx.fillStyle = '#ffe84d';
+    ctx.font = 'bold 11px system-ui';
+    ctx.textAlign = 'center';
+    ctx.fillText('SAFE', LANE_X[gateSafeLane], 24);
+    ctx.restore();
+  }
+
+  // Predator telegraph
+  for (const o of obstacles) {
+    if (o.type === 'predator' && !o.lethal) {
+      const frac = 1 - o.telegraphTimer / 0.4;
+      ctx.save();
+      ctx.globalAlpha = 0.3 + frac * 0.5;
+      // warning ring
+      ctx.strokeStyle = '#ff4444';
+      ctx.lineWidth   = 3;
+      ctx.beginPath();
+      ctx.arc(o.x, o.y, PRED_R + 8 + Math.sin(ts * 0.01) * 4, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  // Obstacles
+  for (const o of obstacles) {
+    if (o.type === 'thorn') {
+      drawThorn(o.x, o.y, scrollY);
+    } else {
+      const alpha = o.lethal ? 1 : 0.5 + 0.5 * Math.sin(ts * 0.02);
+      drawPredator(o.x, o.y, alpha);
+    }
+  }
+
+  // Fruits
+  for (const f of fruits) {
+    drawFruit(f.x, f.y, f.age);
+  }
+
+  // Trail
+  for (let i = trail.length - 1; i >= 0; i--) {
+    const t2 = trail[i];
+    const a = (1 - i / TRAIL_LEN) * 0.35;
+    const r = HEAD_R * (1 - i / TRAIL_LEN) * 0.7;
+    const snakeHue = hue + (combo > 10 ? 30 : combo > 5 ? 15 : 0);
+    ctx.fillStyle = `hsla(${snakeHue},80%,55%,${a})`;
+    ctx.beginPath();
+    ctx.arc(t2.x, t2.y, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Snake head
+  const headX = LANE_X[lane];
+  const headY = VH * 0.45;
+  const pulse  = 1 + 0.12 * Math.sin(pulsePhase);
+  const snakeHue = hue + (combo > 10 ? 60 : combo > 5 ? 30 : 0);
+
+  ctx.save();
+  // outer glow
+  ctx.shadowColor  = `hsl(${snakeHue},90%,60%)`;
+  ctx.shadowBlur   = 18 * pulse;
+  ctx.fillStyle    = `hsl(${snakeHue},85%,58%)`;
+  ctx.beginPath();
+  ctx.arc(headX, headY, HEAD_R * pulse, 0, Math.PI * 2);
+  ctx.fill();
+  // eye
+  ctx.shadowBlur  = 0;
+  ctx.fillStyle   = '#fff';
+  ctx.beginPath();
+  ctx.arc(headX + 6, headY - 5, 5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#222';
+  ctx.beginPath();
+  ctx.arc(headX + 7, headY - 5, 2.5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+
+  // Particles
+  drawParticles();
+
+  // Fly texts
+  for (const ft of flyTexts) {
+    const a = ft.life / ft.maxLife;
+    ctx.save();
+    ctx.globalAlpha  = a;
+    ctx.fillStyle    = ft.color;
+    ctx.font         = 'bold 18px system-ui';
+    ctx.textAlign    = 'center';
+    ctx.shadowColor  = ft.color;
+    ctx.shadowBlur   = 8;
+    ctx.fillText(ft.txt, ft.x, ft.y);
+    ctx.restore();
+  }
+
+  // HUD
+  drawHUD();
+}
+
+function drawThorn(x, y, scrollY) {
+  ctx.save();
+  ctx.strokeStyle = '#ff4444';
+  ctx.fillStyle   = '#cc2222';
+  ctx.lineWidth   = 2;
+  // body
+  ctx.beginPath();
+  ctx.arc(x, y, THORN_R - 2, 0, Math.PI * 2);
+  ctx.fill();
+  // spikes
+  const spikes = 6;
+  for (let i = 0; i < spikes; i++) {
+    const a  = (Math.PI * 2 / spikes) * i + scrollY * 0.002;
+    const r1 = THORN_R - 2;
+    const r2 = THORN_R + 7;
+    ctx.strokeStyle = '#ff6666';
+    ctx.lineWidth   = 2;
+    ctx.beginPath();
+    ctx.moveTo(x + Math.cos(a) * r1, y + Math.sin(a) * r1);
+    ctx.lineTo(x + Math.cos(a) * r2, y + Math.sin(a) * r2);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawPredator(x, y, alpha) {
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  // body
+  ctx.fillStyle = '#8b0000';
+  ctx.beginPath();
+  ctx.arc(x, y, PRED_R, 0, Math.PI * 2);
+  ctx.fill();
+  // stripes
+  ctx.strokeStyle = '#cc2222';
+  ctx.lineWidth   = 3;
+  ctx.beginPath();
+  ctx.moveTo(x - PRED_R + 4, y - 5);
+  ctx.lineTo(x + PRED_R - 4, y - 5);
+  ctx.moveTo(x - PRED_R + 4, y + 5);
+  ctx.lineTo(x + PRED_R - 4, y + 5);
+  ctx.stroke();
+  // eye
+  ctx.fillStyle = '#ff0';
+  ctx.beginPath();
+  ctx.arc(x + 8, y - 6, 4, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#000';
+  ctx.beginPath();
+  ctx.arc(x + 9, y - 6, 2, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawFruit(x, y, age) {
+  ctx.save();
+  const fHue = (hue + 60 + age * 20) % 360;
+  const bob  = Math.sin(age * 4) * 3;
+  ctx.shadowColor = `hsl(${fHue},90%,60%)`;
+  ctx.shadowBlur  = 14;
+  ctx.fillStyle   = `hsl(${fHue},90%,60%)`;
+  ctx.beginPath();
+  ctx.arc(x, y + bob, FRUIT_R, 0, Math.PI * 2);
+  ctx.fill();
+  // shine
+  ctx.fillStyle = 'rgba(255,255,255,0.5)';
+  ctx.beginPath();
+  ctx.ellipse(x - 4, y + bob - 4, 4, 2.5, -0.5, 0, Math.PI * 2);
+  ctx.fill();
+  // stem
+  ctx.strokeStyle = `hsl(${fHue + 40},60%,40%)`;
+  ctx.lineWidth   = 2;
+  ctx.beginPath();
+  ctx.moveTo(x, y + bob - FRUIT_R);
+  ctx.lineTo(x + 3, y + bob - FRUIT_R - 5);
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawParticles() {
+  for (const p of particles) {
+    const a = p.life / p.maxLife;
+    ctx.save();
+    ctx.globalAlpha = a;
+    if (p.type === 'ring') {
+      ctx.strokeStyle = `hsl(${p.hue},90%,70%)`;
+      ctx.lineWidth   = 3 * a;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+      ctx.stroke();
+    } else if (p.leaf) {
+      ctx.fillStyle = `hsl(${p.hue},80%,50%)`;
+      ctx.translate(p.x, p.y);
+      ctx.rotate(p.rot);
+      ctx.beginPath();
+      ctx.moveTo(0, -p.r);
+      ctx.lineTo(p.r * 0.6, p.r);
+      ctx.lineTo(-p.r * 0.6, p.r);
+      ctx.closePath();
+      ctx.fill();
+    } else {
+      ctx.fillStyle = `hsl(${p.hue},90%,65%)`;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.r * a, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+}
+
+function drawHUD() {
+  // Score
+  ctx.save();
+  ctx.fillStyle   = '#fff';
+  ctx.font        = 'bold 28px system-ui';
+  ctx.textAlign   = 'center';
+  ctx.shadowColor = `hsl(${hue},80%,50%)`;
+  ctx.shadowBlur  = 10;
+  ctx.fillText(score, VW / 2, 50);
+
+  // Combo
+  if (combo > 1) {
+    ctx.font      = 'bold 14px system-ui';
+    ctx.fillStyle = `hsl(${hue + 30},90%,65%)`;
+    ctx.shadowBlur = 6;
+    ctx.fillText('×' + combo + ' combo', VW / 2, 72);
+  }
+
+  // Multiplier bar
+  if (multiplier > 1) {
+    ctx.font      = '12px system-ui';
+    ctx.fillStyle = '#ffe84d';
+    ctx.shadowBlur = 4;
+    ctx.fillText('MULT ×' + multiplier.toFixed(1), VW / 2, 90);
+  }
+
+  // Best
+  ctx.font        = '11px system-ui';
+  ctx.fillStyle   = 'rgba(200,240,200,0.5)';
+  ctx.shadowBlur  = 0;
+  ctx.textAlign   = 'right';
+  ctx.fillText('BEST ' + best, VW - 12, 20);
+
+  ctx.restore();
+}
+
+function drawStart() {
+  // title
+  ctx.save();
+  ctx.textAlign = 'center';
+
+  // logo vines decoration
+  ctx.strokeStyle = `hsl(${hue},60%,35%)`;
+  ctx.lineWidth   = 4;
+  ctx.lineCap     = 'round';
+  for (let i = 0; i < 3; i++) {
+    ctx.beginPath();
+    ctx.moveTo(LANE_X[i], 120);
+    ctx.lineTo(LANE_X[i], VH * 0.35);
+    ctx.stroke();
+    // leaves
+    for (let j = 0; j < 4; j++) {
+      const ly = 140 + j * 55;
+      const side = (j % 2 === 0) ? 1 : -1;
+      ctx.beginPath();
+      ctx.moveTo(LANE_X[i], ly);
+      ctx.bezierCurveTo(
+        LANE_X[i] + side * 30, ly - 10,
+        LANE_X[i] + side * 40, ly + 15,
+        LANE_X[i] + side * 15, ly + 25
+      );
+      ctx.fillStyle = `hsl(${hue},70%,35%)`;
+      ctx.fill();
+    }
+  }
+
+  // title text
+  ctx.font        = 'bold 54px system-ui';
+  ctx.fillStyle   = '#5eff8a';
+  ctx.shadowColor = '#5eff8a';
+  ctx.shadowBlur  = 20;
+  ctx.fillText('VINE', VW / 2, VH * 0.35 + 60);
+  ctx.fillText('TWIST', VW / 2, VH * 0.35 + 115);
+
+  ctx.shadowBlur  = 0;
+  ctx.font        = '15px system-ui';
+  ctx.fillStyle   = 'rgba(200,240,200,0.7)';
+  ctx.fillText('Tap / Space to start', VW / 2, VH * 0.35 + 155);
+
+  if (challengeScore > 0) {
+    ctx.font      = 'bold 16px system-ui';
+    ctx.fillStyle = '#ffe84d';
+    ctx.fillText(`Beat ${challengeScore}!`, VW / 2, VH * 0.35 + 182);
+  }
+
+  // Lane labels
+  const labels = ['LEFT', 'MID', 'RIGHT'];
+  for (let i = 0; i < 3; i++) {
+    ctx.font      = 'bold 11px system-ui';
+    ctx.fillStyle = `hsla(${hue},60%,60%,0.6)`;
+    ctx.fillText(labels[i], LANE_X[i], VH * 0.35 + 210);
+  }
+
+  // How to play
+  ctx.font      = '13px system-ui';
+  ctx.fillStyle = 'rgba(200,240,200,0.5)';
+  ctx.fillText('Tap to shift lanes → collect fruit', VW / 2, VH - 90);
+  ctx.fillText('Dodge thorns & predators', VW / 2, VH - 70);
+  ctx.fillText('Swap on pulse peak for PERFECT!', VW / 2, VH - 50);
+
+  ctx.restore();
+}
+
+function drawGameOver() {
+  // dim overlay
+  ctx.save();
+  ctx.fillStyle = 'rgba(0,0,0,0.55)';
+  ctx.fillRect(0, 0, VW, VH);
+
+  ctx.textAlign = 'center';
+
+  // panel
+  ctx.fillStyle   = `hsla(${hue},30%,12%,0.95)`;
+  ctx.strokeStyle = `hsl(${hue},60%,40%)`;
+  ctx.lineWidth   = 2;
+  roundRect(ctx, VW/2 - 150, VH/2 - 180, 300, 340, 24);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.font        = 'bold 34px system-ui';
+  ctx.fillStyle   = '#ff4444';
+  ctx.shadowColor = '#ff4444';
+  ctx.shadowBlur  = 12;
+  ctx.fillText('GAME OVER', VW / 2, VH / 2 - 120);
+
+  ctx.shadowBlur  = 0;
+  ctx.font        = '14px system-ui';
+  ctx.fillStyle   = 'rgba(200,240,200,0.6)';
+  ctx.fillText('Score', VW / 2, VH / 2 - 75);
+
+  ctx.font        = 'bold 52px system-ui';
+  ctx.fillStyle   = '#5eff8a';
+  ctx.shadowColor = '#5eff8a';
+  ctx.shadowBlur  = 16;
+  ctx.fillText(score, VW / 2, VH / 2 - 20);
+
+  ctx.shadowBlur  = 0;
+  ctx.font        = '13px system-ui';
+  ctx.fillStyle   = 'rgba(200,240,200,0.5)';
+  ctx.fillText('Best: ' + best, VW / 2, VH / 2 + 25);
+
+  if (score >= best && score > 0) {
+    ctx.font        = 'bold 14px system-ui';
+    ctx.fillStyle   = '#ffe84d';
+    ctx.shadowColor = '#ffe84d';
+    ctx.shadowBlur  = 8;
+    ctx.fillText('NEW BEST!', VW / 2, VH / 2 + 50);
+    ctx.shadowBlur  = 0;
+  }
+
+  // Retry button
+  drawButton(VW / 2, VH / 2 + 100, 180, 44, 'TAP TO RETRY', `hsl(${hue},70%,40%)`, '#fff');
+
+  // Challenge button
+  drawButton(VW / 2, VH / 2 + 160, 180, 38, 'Challenge a Friend', `hsla(${hue},40%,25%,0.8)`, `hsl(${hue + 30},80%,65%)`);
+
+  ctx.restore();
+}
+
+function drawButton(cx, cy, w, h, label, bg, fg) {
+  ctx.save();
+  ctx.fillStyle   = bg;
+  ctx.strokeStyle = fg;
+  ctx.lineWidth   = 2;
+  roundRect(ctx, cx - w/2, cy - h/2, w, h, 12);
+  ctx.fill();
+  ctx.stroke();
+  ctx.font      = 'bold 14px system-ui';
+  ctx.fillStyle = fg;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(label, cx, cy);
+  ctx.textBaseline = 'alphabetic';
+  ctx.restore();
+}
+
+// ── Share challenge ───────────────────────────────────────────────────────────
+canvas.addEventListener('pointerdown', e => {
+  if (state !== 'gameover') return;
+  const rect   = canvas.getBoundingClientRect();
+  const scaleX = VW / rect.width;
+  const scaleY = VH / rect.height;
+  const mx = (e.clientX - rect.left) * scaleX;
+  const my = (e.clientY - rect.top)  * scaleY;
+
+  // Challenge button area
+  const bcy = VH / 2 + 160;
+  if (Math.abs(my - bcy) < 22 && Math.abs(mx - VW / 2) < 96) {
+    doShare();
+    return;
+  }
+  // Retry (whole screen except challenge btn)
+  state = 'playing';
+  initGame();
+}, { passive: false });
+
+function doShare() {
+  const url = `https://balinti.github.io/vine-twist/?challenge=${score}`;
+  const text = `I scored ${score} in Vine Twist! Can you beat me? 🌿`;
+  if (navigator.share) {
+    navigator.share({ title: 'Vine Twist', text, url }).catch(() => fallbackCopy(url));
+  } else {
+    fallbackCopy(url);
+  }
+}
+
+function fallbackCopy(url) {
+  if (navigator.clipboard) {
+    navigator.clipboard.writeText(url).then(() => showFlyText('URL Copied!', VW/2, VH/2, '#5eff8a'));
+  } else {
+    const ta = document.createElement('textarea');
+    ta.value = url;
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand('copy');
+    ta.remove();
+    showFlyText('URL Copied!', VW/2, VH/2, '#5eff8a');
+  }
+}
+
+// ── Utility ───────────────────────────────────────────────────────────────────
+function roundRect(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + w - r, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+  ctx.lineTo(x + w, y + h - r);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  ctx.lineTo(x + r, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+  ctx.lineTo(x, y + r);
+  ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.closePath();
+}
+
+// ── Game loop ─────────────────────────────────────────────────────────────────
+function loop(ts) {
+  update(ts);
+  draw(ts);
+  requestAnimationFrame(loop);
+}
+
+requestAnimationFrame(ts => { lastTime = ts; loop(ts); });
+
+})();
+</script>
+
+</body>
+</html>
